@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>録音練習 - Español de México</title>
+<style>
+  :root { --navy: #1F4E79; --blue: #2E75B6; --bg: #F5F7FA; --line: #DDE3EA; --text: #1F2933; --muted: #6B7785; --ng: #C62828; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif; font-size: 16px; }
+  header { background: var(--navy); color: #fff; padding: 12px 18px; font-weight: 700; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .label { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .text { font-size: 22px; line-height: 1.6; white-space: pre-line; min-height: 40px; }
+  textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  button { font: inherit; cursor: pointer; }
+  .ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); padding: 9px 14px; border-radius: 8px; font-size: 15px; }
+  .rec-btn { background: #fff; color: var(--ng); border: 2px solid var(--ng); border-radius: 28px; padding: 14px 28px; font-size: 18px; font-weight: 700; }
+  .rec-btn.on { background: var(--ng); color: #fff; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .6; } }
+  .hint { color: var(--muted); font-size: 14px; }
+  .take { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line); }
+  .take:first-child { border-top: 0; }
+  .take-no { font-size: 13px; color: var(--muted); min-width: 92px; }
+  .take audio { height: 36px; max-width: 100%; }
+  .edit { margin-top: 10px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>🎙 録音練習 — Español de México</header>
+<main>
+  <div class="panel">
+    <div class="label">作文</div>
+    <div id="text" class="text"></div>
+    <div class="row">
+      <button class="ghost" id="play">▶ お手本</button>
+      <button class="ghost" id="slow">▶ ゆっくり</button>
+      <button class="ghost" id="toggle-edit">作文を入れ替える</button>
+    </div>
+    <div id="edit" class="edit hidden">
+      <textarea id="input" rows="4" placeholder="スペイン語の作文を貼り付けてください"></textarea>
+      <div class="row"><button class="ghost" id="apply">この作文にする</button></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-top:0">
+      <button id="rec" class="rec-btn">● 録音</button>
+      <span id="status" class="hint">録音は保存されません。このページを閉じると消えます</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">録音した声（新しい順・3つまで）</div>
+    <div id="takes"><p class="hint">まだ録音がありません</p></div>
+  </div>
+</main>
+<script>
+  var MAX_SEC = 60, MAX_TAKES = 3;
+  var state = { text: '', voice: null, mr: null, stream: null, chunks: [], takes: [], n: 0, start: 0, timer: null };
+  var $ = function (id) { return document.getElementById(id); };
+
+  // 作文は URL の # 以降で受け取る（サーバーには送られない部分）
+  function readHash() {
+    var h = location.hash.replace(/^#/, '');
+    var m = h.match(/(?:^|&)t=([^&]*)/);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
+  }
+  function setText(t) {
+    state.text = String(t || '').trim();
+    $('text').textContent = state.text || '（作文がありません。「作文を入れ替える」から貼り付けてください）';
+    $('input').value = state.text;
+    clearTakes();
+  }
+
+  // お手本（メキシコのスペイン語の声）
+  function pickVoice() {
+    if (!window.speechSynthesis) return;
+    var vs = speechSynthesis.getVoices();
+    state.voice = vs.filter(function (v) { return /^es[-_]MX/i.test(v.lang); })[0]
+      || vs.filter(function (v) { return /^es/i.test(v.lang); })[0] || null;
+  }
+  if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  function speak(rate, onend) {
+    if (!window.speechSynthesis || !state.text) return;
+    speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(state.text);
+    u.lang = 'es-MX';
+    if (state.voice) u.voice = state.voice;
+    u.rate = rate;
+    if (onend) u.onend = onend;
+    speechSynthesis.speak(u);
+  }
+
+  // 録音（メモリ上だけ）
+  function fmt(sec) { sec = Math.round(sec); return Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2); }
+  function pickMime() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac'];
+    for (var i = 0; i < list.length; i++) if (MediaRecorder.isTypeSupported(list[i])) return list[i];
+    return '';
+  }
+  function stopRec() { if (state.mr && state.mr.state === 'recording') state.mr.stop(); }
+  function clearTakes() {
+    stopRec();
+    state.takes.forEach(function (t) { URL.revokeObjectURL(t.url); });
+    state.takes = []; state.n = 0;
+    renderTakes();
+  }
+  function startRec() {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder)) {
+      $('status').textContent = 'このブラウザでは録音が使えません'; return;
+    }
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      state.stream = stream; state.chunks = [];
+      var mime = pickMime();
+      state.mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      state.mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) state.chunks.push(ev.data); };
+      state.mr.onstop = function () {
+        clearInterval(state.timer);
+        state.stream.getTracks().forEach(function (t) { t.stop(); });
+        var sec = (Date.now() - state.start) / 1000;
+        var blob = new Blob(state.chunks, { type: state.mr.mimeType || mime || 'audio/webm' });
+        state.n++;
+        state.takes.unshift({ url: URL.createObjectURL(blob), sec: sec, no: state.n });
+        while (state.takes.length > MAX_TAKES) URL.revokeObjectURL(state.takes.pop().url);
+        $('rec').textContent = '● 録音'; $('rec').classList.remove('on');
+        $('status').textContent = '録音しました。下で再生できます';
+        renderTakes();
+      };
+      state.mr.start();
+      state.start = Date.now();
+      $('rec').textContent = '■ 停止'; $('rec').classList.add('on');
+      $('status').textContent = '録音中 0:00（最大' + MAX_SEC + '秒）';
+      state.timer = setInterval(function () {
+        var sec = (Date.now() - state.start) / 1000;
+        $('status').textContent = '録音中 ' + fmt(sec) + '（最大' + MAX_SEC + '秒）';
+        if (sec >= MAX_SEC) stopRec();
+      }, 250);
+    }, function (err) {
+      $('status').textContent = (err && err.name === 'NotAllowedError')
+        ? 'マイクが許可されていません。ブラウザの設定でこのページのマイクを「許可」にしてください'
+        : 'マイクが使えませんでした（' + ((err && err.name) || err) + '）';
+    });
+  }
+  function renderTakes() {
+    var box = $('takes');
+    if (!state.takes.length) { box.innerHTML = '<p class="hint">まだ録音がありません</p>'; return; }
+    box.innerHTML = state.takes.map(function (t, i) {
+      return '<div class="take"><span class="take-no">録音' + t.no + '（' + fmt(t.sec) + '）</span>' +
+        '<audio controls playsinline src="' + t.url + '"></audio>' +
+        '<button class="ghost" data-cmp="' + i + '">お手本 → 自分の声</button></div>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('[data-cmp]'), function (b) {
+      b.onclick = function () {
+        var a = box.querySelectorAll('audio')[Number(b.getAttribute('data-cmp'))];
+        speak(1.0, function () { a.currentTime = 0; a.play(); });
+      };
+    });
+  }
+
+  $('play').onclick = function () { speak(1.0); };
+  $('slow').onclick = function () { speak(0.7); };
+  $('rec').onclick = function () { if (state.mr && state.mr.state === 'recording') stopRec(); else startRec(); };
+  $('toggle-edit').onclick = function () { $('edit').classList.toggle('hidden'); };
+  $('apply').onclick = function () { setText($('input').value); $('edit').classList.add('hidden'); };
+  window.addEventListener('hashchange', function () { setText(readHash()); });
+
+  setText(readHash());
+  if (!state.text) $('edit').classList.remove('hidden');
+</script>
+</body>
+</html>
