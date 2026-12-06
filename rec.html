@@ -29,15 +29,28 @@
   .take audio { height: 36px; max-width: 100%; }
   .edit { margin-top: 10px; }
   .hidden { display: none !important; }
+  .modes { display: flex; gap: 6px; margin-bottom: 12px; }
+  .mode { flex: 1; background: #EAF2FA; color: var(--navy); border: 0; border-radius: 6px; padding: 8px 2px; font-size: 13px; white-space: nowrap; }
+  .mode.on { background: var(--navy); color: #fff; }
+  .kana { font-size: 15px; color: var(--muted); margin-top: 6px; white-space: pre-line; }
+  .kana b { color: var(--ng); }
+  .answer { white-space: pre-line; font-size: 20px; line-height: 1.6; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 </style>
 </head>
 <body>
 <header>🎙 録音練習 — Español de México</header>
 <main>
   <div class="panel">
-    <div class="label">作文</div>
+    <div class="modes">
+      <button class="mode" data-m="1">全文</button>
+      <button class="mode" data-m="2">頭文字</button>
+      <button class="mode" data-m="3">日本語だけ</button>
+      <button class="mode" data-m="4">何も見ない</button>
+    </div>
     <div id="text" class="text"></div>
+    <div id="answer" class="answer hidden"></div>
     <div class="row">
+      <button class="ghost hidden" id="show-answer">答えを見る</button>
       <button class="ghost" id="play">▶ お手本</button>
       <button class="ghost" id="slow">▶ ゆっくり</button>
       <button class="ghost" id="toggle-edit">作文を入れ替える</button>
@@ -62,21 +75,59 @@
 </main>
 <script>
   var MAX_SEC = 60, MAX_TAKES = 3;
-  var state = { text: '', voice: null, mr: null, stream: null, chunks: [], takes: [], n: 0, start: 0, timer: null };
+  var state = { text: '', ja: '', kana: '', mode: 1, voice: null, mr: null, stream: null, chunks: [], takes: [], n: 0, start: 0, timer: null };
   var $ = function (id) { return document.getElementById(id); };
 
   // 作文は URL の # 以降で受け取る（サーバーには送られない部分）
-  function readHash() {
+  // t=スペイン語 j=日本語訳 k=カタカナ m=表示（1全文 2頭文字 3日本語だけ 4何も見ない）
+  function param(name) {
     var h = location.hash.replace(/^#/, '');
-    var m = h.match(/(?:^|&)t=([^&]*)/);
+    var m = h.match(new RegExp('(?:^|&)' + name + '=([^&]*)'));
     if (!m) return '';
     try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
   }
-  function setText(t) {
-    state.text = String(t || '').trim();
-    $('text').textContent = state.text || '（作文がありません。「作文を入れ替える」から貼り付けてください）';
+  function esc(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function initials(es) {
+    return String(es || '').split(/\r?\n/).map(function (line) {
+      return line.split(/\s+/).filter(Boolean).map(function (t) {
+        return t.replace(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g, function (m) { return m.charAt(0); });
+      }).join(' ');
+    }).join('\n');
+  }
+  function fullHtml() {
+    return esc(state.text) + (state.kana ? '<div class="kana">' + esc(state.kana).replace(/【(.*?)】/g, '<b>$1</b>') + '</div>' : '');
+  }
+  function render() {
+    var m = state.mode, html;
+    if (!state.text) html = '<span class="hint">（作文がありません。「作文を入れ替える」から貼り付けてください）</span>';
+    else if (m === 1) html = fullHtml();
+    else if (m === 2) html = esc(initials(state.text));
+    else if (m === 3) html = state.ja ? esc(state.ja) : '<span class="hint">（日本語訳がありません）</span>';
+    else html = '<span class="hint">何も見ずに言ってみましょう</span>';
+    $('text').innerHTML = html;
+    $('answer').classList.add('hidden');
+    $('answer').innerHTML = fullHtml();
+    $('show-answer').classList.toggle('hidden', m === 1 || !state.text);
+    $('show-answer').textContent = '答えを見る';
+    Array.prototype.forEach.call(document.querySelectorAll('.mode'), function (b) {
+      b.classList.toggle('on', Number(b.getAttribute('data-m')) === m);
+    });
+  }
+  function setMode(m) { state.mode = Math.min(4, Math.max(1, Number(m) || 1)); render(); }
+  function setText(t, ja, kana) {
+    var next = String(t || '').trim();
+    if (next !== state.text) clearTakes();
+    state.text = next;
+    state.ja = String(ja || '').trim();
+    state.kana = String(kana || '').trim();
     $('input').value = state.text;
-    clearTakes();
+    render();
+  }
+  function loadHash() {
+    setText(param('t'), param('j'), param('k'));
+    setMode(param('m') || 1);
   }
 
   // お手本（メキシコのスペイン語の声）
@@ -170,10 +221,17 @@
   $('slow').onclick = function () { speak(0.7); };
   $('rec').onclick = function () { if (state.mr && state.mr.state === 'recording') stopRec(); else startRec(); };
   $('toggle-edit').onclick = function () { $('edit').classList.toggle('hidden'); };
-  $('apply').onclick = function () { setText($('input').value); $('edit').classList.add('hidden'); };
-  window.addEventListener('hashchange', function () { setText(readHash()); });
+  $('apply').onclick = function () { setText($('input').value, '', ''); setMode(1); $('edit').classList.add('hidden'); };
+  $('show-answer').onclick = function () {
+    var a = $('answer'), open = a.classList.toggle('hidden') === false;
+    $('show-answer').textContent = open ? '答えを隠す' : '答えを見る';
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('.mode'), function (b) {
+    b.onclick = function () { setMode(b.getAttribute('data-m')); };
+  });
+  window.addEventListener('hashchange', loadHash);
 
-  setText(readHash());
+  loadHash();
   if (!state.text) $('edit').classList.remove('hidden');
 </script>
 </body>
